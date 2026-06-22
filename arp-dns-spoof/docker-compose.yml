@@ -1,0 +1,62 @@
+name: dns-spoof-demo
+
+services:
+  dns:
+    build: ./dns
+    container_name: dns
+    networks:
+      lan:
+        ipv4_address: 172.28.0.20
+    restart: unless-stopped
+
+  webserver:
+    image: nginx:1.27-alpine
+    container_name: webserver
+    volumes:
+      - ./webserver/html:/usr/share/nginx/html:ro
+    networks:
+      lan:
+        ipv4_address: 172.28.0.40
+    restart: unless-stopped
+
+  victim:
+    build: ./victim
+    container_name: victim
+    # Bind-mount our own resolv.conf so the victim queries the LAN DNS at L2
+    # instead of going through Docker's embedded resolver at 127.0.0.11.
+    # That detour would route DNS through Docker's userspace proxy and
+    # bypass the bridge entirely, making the ARP spoof a no-op.
+    volumes:
+      - ./victim/resolv.conf:/etc/resolv.conf:ro
+    networks:
+      lan:
+        ipv4_address: 172.28.0.10
+    cap_add:
+      - NET_ADMIN
+    tty: true
+    stdin_open: true
+    depends_on:
+      - dns
+      - webserver
+
+  attacker:
+    build: ./attacker
+    container_name: attacker
+    networks:
+      lan:
+        ipv4_address: 172.28.0.30
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    sysctls:
+      net.ipv4.ip_forward: 0
+    depends_on:
+      - dns
+      - webserver
+
+networks:
+  lan:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
