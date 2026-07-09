@@ -22,10 +22,8 @@ services:
   victim:
     build: ./victim
     container_name: victim
-    # Bind-mount our own resolv.conf so the victim queries the LAN DNS at L2
-    # instead of going through Docker's embedded resolver at 127.0.0.11.
-    # That detour would route DNS through Docker's userspace proxy and
-    # bypass the bridge entirely, making the ARP spoof a no-op.
+    # Point the victim straight at the LAN DNS. Docker's default resolver
+    # (127.0.0.11) bypasses the bridge, which would make the ARP spoof a no-op.
     volumes:
       - ./victim/resolv.conf:/etc/resolv.conf:ro
     networks:

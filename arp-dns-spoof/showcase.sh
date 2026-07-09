@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# Vivid end-to-end demonstration of ARP+DNS spoofing on a Docker LAN.
+# End-to-end ARP+DNS spoofing demo on a Docker LAN.
 #
 #   victim (172.28.0.10)  ──┐
 #   dns    (172.28.0.20)  ──┼──  bridge "lan"  (172.28.0.0/24)
 #   webserv(172.28.0.40)  ──┤
 #   attacker(172.28.0.30) ──┘
 #
-# Phase 1: bring up victim/dns/webserver only, query bank.local — legit page.
-# Phase 2: bring up attacker, watch the ARP cache flip, query again — phishing.
+# Phase 1: victim/dns/webserver only — bank.local serves the real page.
+# Phase 2: start the attacker, ARP cache flips, same query serves phishing.
 
 set -euo pipefail
 
@@ -34,39 +34,37 @@ narrate() { printf '%s   %s%s\n' "$DIM" "$1" "$NC"; }
 ok()      { printf '%s   ✔ %s%s\n' "$GREEN" "$1" "$NC"; }
 bad()     { printf '%s   ✘ %s%s\n' "$RED" "$1" "$NC"; }
 
-# Wait for the operator to acknowledge the current step.
-# Set NONINTERACTIVE=1 (or pipe stdin) to run straight through — useful for
-# CI, screencast capture, or anyone who wants the un-paused experience.
+# Wait for a keypress between steps. Set NONINTERACTIVE=1 (or pipe stdin)
+# to run straight through.
 pause() {
     if [[ "${NONINTERACTIVE:-0}" == "1" || ! -t 0 ]]; then
         return
     fi
     printf '\n%s   ↵ press any key to continue...%s' "$DIM" "$NC"
     read -n 1 -s -r </dev/tty
-    # Erase the prompt line so it doesn't clutter the transcript.
-    printf '\r\033[2K'
+    printf '\r\033[2K'  # erase the prompt line
 }
 
 run() {
-    # Echo the command we are about to run in dim, then execute it.
+    # Echo the command, then run it.
     printf '%s$ %s%s\n' "$DIM" "$*" "$NC"
     "$@"
 }
 
 # ── prelude ────────────────────────────────────────────────────────────────
-banner "ARP + DNS SPOOFING — LIVE DEMO"
+banner "ARP + DNS spoofing demo"
 cat <<EOF
 ${BOLD}Topology${NC}
    ${GREEN}victim    ${NC}172.28.0.10   alpine + dig + curl
    ${GREEN}dns       ${NC}172.28.0.20   dnsmasq (authoritative for bank.local)
-   ${GREEN}webserver ${NC}172.28.0.40   nginx, the REAL bank
+   ${GREEN}webserver ${NC}172.28.0.40   nginx, the real bank
    ${RED}attacker  ${NC}172.28.0.30   scapy ARP-poisoner + phishing HTTP server
 
 ${BOLD}Plan${NC}
-   1. Bring up everything ${BOLD}except${NC} the attacker.
-   2. Confirm victim resolves and fetches the LEGITIMATE site.
-   3. Launch the attacker; watch the victim's ARP cache flip.
-   4. Re-query — same domain, same command, ${RED}phishing page${NC} now served.
+   1. Bring everything up ${BOLD}except${NC} the attacker.
+   2. Check the victim resolves and fetches the real site.
+   3. Start the attacker and watch the ARP cache flip.
+   4. Run the same query again — now it's the ${RED}phishing page${NC}.
 EOF
 pause
 
@@ -86,7 +84,7 @@ run docker compose exec -T victim cat /etc/resolv.conf
 pause
 
 step "victim queries DNS for bank.local"
-narrate "expecting the LEGITIMATE webserver at 172.28.0.40"
+narrate "should point at the real webserver, 172.28.0.40"
 run docker compose exec -T victim dig +noall +answer bank.local
 pause
 
@@ -97,7 +95,7 @@ docker compose exec -T victim curl -s http://bank.local \
 pause
 
 step "victim's ARP cache — clean"
-narrate "each IP maps to its own real MAC"
+narrate "each IP maps to its own MAC"
 run docker compose exec -T victim ip neigh show
 DNS_MAC_LEGIT=$(docker compose exec -T victim ip neigh show 172.28.0.20 | awk '{print $5}')
 ok "DNS (172.28.0.20) is at $DNS_MAC_LEGIT"
@@ -109,12 +107,12 @@ step "Phase 2 — bring up attacker container"
 run docker compose up -d --build attacker >/dev/null
 narrate "waiting for ARP poison to settle ..."
 
-# Wait until attacker has sent its first heartbeat (max ~15s).
+# Wait for the attacker's first poison log line (max ~15s).
 for _ in $(seq 1 30); do
-    if docker compose logs attacker 2>/dev/null | grep -q "poison heartbeat"; then break; fi
+    if docker compose logs attacker 2>/dev/null | grep -q "poisoned ARP"; then break; fi
     sleep 0.5
 done
-# Give the request+reply pair a moment to overwrite the victim's ARP entry.
+# Let the poison overwrite the victim's ARP entry.
 sleep 4
 
 step "attacker's perspective — last few log lines"
@@ -131,8 +129,8 @@ DNS_MAC_NOW=$(docker compose exec -T victim ip neigh show 172.28.0.20 | awk '{pr
 ATTACKER_MAC=$(docker compose exec -T victim ip neigh show 172.28.0.30 | awk '{print $5}')
 
 if [[ "$DNS_MAC_NOW" == "$ATTACKER_MAC" && "$DNS_MAC_NOW" != "$DNS_MAC_LEGIT" ]]; then
-    bad "DNS server's IP now points at the ATTACKER's MAC ($DNS_MAC_NOW)"
-    bad "every DNS query the victim sends is being intercepted"
+    bad "DNS server's IP now points at the attacker's MAC ($DNS_MAC_NOW)"
+    bad "the victim's DNS queries all go to the attacker now"
 else
     narrate "WARNING: ARP cache did not flip as expected"
     narrate "  was:  $DNS_MAC_LEGIT"
@@ -140,8 +138,8 @@ else
 fi
 pause
 
-step "victim queries DNS for bank.local — SAME COMMAND AS BEFORE"
-narrate "the reply is forged by the attacker"
+step "victim queries DNS for bank.local — same command as before"
+narrate "this reply is forged by the attacker"
 run docker compose exec -T victim dig +noall +answer bank.local
 pause
 
@@ -151,21 +149,21 @@ docker compose exec -T victim curl -s http://bank.local \
     | sed "s/.*/${RED}&${NC}/"
 pause
 
-step "attacker's log — the moment of forgery"
+step "attacker's log — the forged replies"
 docker compose logs attacker 2>/dev/null | grep -E "FORGED reply" | tail -5 \
     | sed "s/.*/${RED}&${NC}/" || narrate "no forged-reply lines logged yet — try another dig"
 
 # ── outro ──────────────────────────────────────────────────────────────────
-banner "DEMO COMPLETE"
+banner "Demo complete"
 cat <<EOF
-The victim ran the ${BOLD}exact same command${NC} both times:
+The victim ran the ${BOLD}same command${NC} both times:
    ${DIM}\$ curl http://bank.local${NC}
 
-But the second time, ARP poisoning rerouted its DNS query to the attacker,
-who answered with its own IP — so curl unknowingly connected to the
-phishing site instead of the real bank.
+The second time, ARP poisoning sent its DNS query to the attacker, who
+answered with its own IP, so curl connected to the phishing site instead
+of the real bank.
 
-To inspect further:
+To dig deeper:
    ${DIM}\$ docker compose logs -f attacker${NC}
    ${DIM}\$ docker compose exec victim sh${NC}
 

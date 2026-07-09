@@ -1,6 +1,6 @@
 FROM alpine:3.19
 
-# Tools needed for the demo: dig, curl, arp, ip
+# dig, curl, arp, ip
 RUN apk add --no-cache \
         bind-tools \
         curl \
